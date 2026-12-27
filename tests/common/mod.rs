@@ -237,6 +237,13 @@ pub fn site() -> &'static str {
     })
 }
 
+/// Writes down when it is hidden and shown.
+const RESTS: &str = r#"<title>Rests</title><button onclick="note('pressed')">Press</button><p id="p">Seen:</p>
+<script>
+  const note = (what) => (p.textContent += ' ' + what);
+  document.addEventListener('visibilitychange', () => note(document.visibilityState));
+</script>"#;
+
 fn respond(request: &str) -> Vec<u8> {
     let path = request.split(' ').nth(1).unwrap_or("/");
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
@@ -251,6 +258,7 @@ fn respond(request: &str) -> Vec<u8> {
         "/cover" => COVER.to_owned(),
         "/shadow" => SHADOW.to_owned(),
         "/moves" => MOVES.to_owned(),
+        "/rests" => RESTS.to_owned(),
         "/sign-in" => {
             more = "Set-Cookie: session=duck; Max-Age=86400\r\n".to_owned();
             "<title>In</title>Signed in".to_owned()

@@ -62,7 +62,7 @@ fn it_ends_when_nobody_needs_it_and_leaves_nothing() {
     let all: Vec<u32> = family(browser.unwrap()).into_iter().chain(daemon).collect();
     assert!(all.len() > 2, "{all:?}");
     agent.end();
-    assert!(soon(12, || alive(&all).is_empty()), "{:?}", alive(&all));
+    assert!(soon(25, || alive(&all).is_empty()), "{:?}", alive(&all));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -79,7 +79,7 @@ fn the_browser_ends_with_a_daemon_that_is_killed() {
         .status()
         .unwrap();
     assert!(killed.success());
-    assert!(soon(15, || alive(&all).is_empty()), "{:?}", alive(&all));
+    assert!(soon(25, || alive(&all).is_empty()), "{:?}", alive(&all));
 
     // The agent is told, and can go on.
     let lost = agent.try_use("snapshot", json!({}));

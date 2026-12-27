@@ -13,7 +13,8 @@
 //! rest in four bytes (little endian), and the rest.
 //!
 //! - Kind 1, JSON: `{"tabs":[…]}` when it connects and whenever they change,
-//!   or `{"pointer":{"tab":3,"x":10,"y":20,"click":true}}`.
+//!   or `{"pointer":{"tab":3,"x":10,"y":20,"click":true}}`. The agent of a
+//!   tab is `left` when it ended and the tab is about to close.
 //! - Kind 2, a frame: the tab, the width and the height of the page in CSS
 //!   pixels (four bytes each, little endian), and a JPEG.
 //!

@@ -72,6 +72,17 @@ impl Viewer {
         })
     }
 
+    /// Whether a frame comes, however slow the computer is.
+    fn sees(&mut self) -> bool {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(8) {
+            if let Some(Packet::Frame { .. }) = self.next(1000) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// What comes in `wait` milliseconds: messages, and frames.
     fn during(&mut self, wait: u64) -> (Vec<Value>, Vec<Seen>) {
         let end = std::time::Instant::now() + Duration::from_millis(wait);
@@ -115,9 +126,10 @@ fn whoever_watches_sees_the_agent_work() {
     let id = tab["id"].as_u64().unwrap() as u32;
 
     viewer.say(json!({ "do": "watch", "tab": id }));
+    assert!(viewer.sees(), "no first frame");
     let (_, frames) = viewer.during(1500);
     // The page moves all the time: there is video, but no more than needed.
-    assert!((3..=24).contains(&frames.len()), "{} frames", frames.len());
+    assert!((2..=24).contains(&frames.len()), "{} frames", frames.len());
     for (tab, width, jpeg) in &frames {
         assert_eq!((*tab, *width), (id, 1280));
         assert_eq!(jpeg[..2], [0xff, 0xd8]);
@@ -168,10 +180,42 @@ fn a_still_page_is_seen_right_away() {
     let (said, _) = viewer.during(200);
     let id = tabs(&said)[0]["id"].clone();
     viewer.say(json!({ "do": "watch", "tab": id }));
-    assert!(!viewer.during(1500).1.is_empty(), "no first frame");
+    assert!(viewer.sees(), "no first frame");
 
     // A second viewer gets its first frame too, though nothing moves.
     let mut second = Viewer::connect(&home);
     second.say(json!({ "do": "watch", "tab": id }));
-    assert!(!second.during(1500).1.is_empty(), "no first frame");
+    assert!(second.sees(), "no first frame");
+}
+
+#[test]
+fn a_page_nobody_uses_rests_until_someone_does() {
+    let home = home("rests");
+    let _daemon = Daemon(home.clone());
+    let mut agent = Agent::start(&home, "claude-code");
+    let page = agent.does("open", json!({ "url": format!("{}/rests", site()) }));
+    assert!(!page.contains("hidden"), "{page}");
+    let mut viewer = Viewer::connect(&home);
+    viewer.during(8000);
+
+    // It wakes for its agent, which works in it as ever.
+    let page = agent.does("click", json!({ "ref": reference(&page, "Press") }));
+    assert!(page.contains("Seen: hidden visible pressed"), "{page}");
+
+    // And for who watches, as long as they do.
+    let (said, _) = viewer.during(8000);
+    let id = tabs(&said)[0]["id"].clone();
+    viewer.say(json!({ "do": "watch", "tab": id }));
+    assert!(
+        !viewer.during(7000).1.is_empty(),
+        "no frame of a resting page"
+    );
+    let page = agent.does("snapshot", json!({}));
+    assert_eq!(page.matches("hidden").count(), 2, "{page}");
+
+    // An agent that ended leaves its page for a while, and it says so.
+    assert_eq!(tabs(&said)[0]["agent"]["left"], false);
+    agent.end();
+    let (said, _) = viewer.during(500);
+    assert_eq!(tabs(&said)[0]["agent"]["left"], true);
 }

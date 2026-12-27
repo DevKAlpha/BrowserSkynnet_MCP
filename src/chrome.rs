@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PRIORITY_CLASS,
 };
 use windows::Win32::System::Pipes::CreatePipe;
@@ -79,7 +79,7 @@ pub struct Process {
     handle: OwnedHandle,
     pub id: u32,
     /// Ends the program, and those it started, when it is dropped.
-    _job: Option<OwnedHandle>,
+    job: Option<OwnedHandle>,
 }
 
 impl Process {
@@ -88,6 +88,14 @@ impl Process {
         let limit = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX);
         // SAFETY: the handle is open for as long as `self`.
         unsafe { WaitForSingleObject(HANDLE(self.handle.as_raw_handle()), limit) == WAIT_OBJECT_0 }
+    }
+
+    /// Ends it, and everything it started, without asking.
+    pub fn end(&self) {
+        if let Some(job) = &self.job {
+            // SAFETY: the job is open for as long as `self`.
+            let _ = unsafe { TerminateJobObject(HANDLE(job.as_raw_handle()), 1) };
+        }
     }
 }
 
@@ -204,7 +212,7 @@ pub fn start(
         Ok(Process {
             handle,
             id: info.dwProcessId,
-            _job: job,
+            job,
         })
     }
 }

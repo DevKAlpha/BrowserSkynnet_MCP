@@ -39,6 +39,12 @@ const READABLE_LIMIT: Duration = Duration::from_secs(4);
 const GLIDE: Duration = Duration::from_millis(320);
 /// At most this many frames a second: enough to follow, cheap to make.
 const FRAME_EVERY: Duration = Duration::from_millis(66);
+/// A page nobody uses or watches for this long stops being drawn, as one in
+/// a minimised window: what moves in it costs nothing.
+const REST_AFTER: Duration = Duration::from_secs(5);
+/// A tab nobody uses or watches closes after this many times what the
+/// browser waits without tabs: agents rarely close theirs.
+const FORGOTTEN: u32 = 6;
 /// Characters of text and elements an agent reads after an action, and when
 /// it asks to read.
 const AFTER_ACTION: (usize, usize) = (3000, 120);
@@ -71,6 +77,12 @@ struct Tab {
     /// What the agent does in it, for whoever watches.
     doing: Value,
     busy: bool,
+    /// When its agent last did something in it, or someone watched it.
+    used: Instant,
+    /// It is in a window that is minimised.
+    resting: bool,
+    /// Its agent ended: it stays a while, to be looked at.
+    left: bool,
     /// Where the agent's pointer was last, in CSS pixels of the page.
     pointer: Option<(f64, f64)>,
     /// The world the scripts of this program run in, until the page changes.
@@ -116,8 +128,8 @@ struct State {
     /// How many hold the browser closed: the user is signing in.
     paused: usize,
     agents: usize,
-    /// How many actions are under way.
-    acting: usize,
+    /// How many actions each conversation has under way.
+    acting: HashMap<u64, usize>,
     /// When there was last an agent connected, and a tab open.
     last_agent: Instant,
     last_tab: Instant,
@@ -133,6 +145,9 @@ pub struct Engine {
     place: Place,
     state: Mutex<State>,
     running: tokio::sync::Mutex<Option<Running>>,
+    /// Held while a window is minimised or brought back, so that what is
+    /// asked last is what stays.
+    windows: tokio::sync::Mutex<()>,
     /// Goes up when the tabs change.
     changes: watch::Sender<u64>,
     pointers: broadcast::Sender<Pointer>,
@@ -160,11 +175,12 @@ impl Engine {
                 watchers: HashMap::new(),
                 paused: 0,
                 agents: 0,
-                acting: 0,
+                acting: HashMap::new(),
                 last_agent: Instant::now(),
                 last_tab: Instant::now(),
             }),
             running: tokio::sync::Mutex::new(None),
+            windows: tokio::sync::Mutex::new(()),
             changes: watch::Sender::new(0),
             pointers: broadcast::Sender::new(16),
         })
@@ -203,38 +219,42 @@ impl Engine {
         *running = None;
         let browser = chrome::find()?;
         let profile = self.place.profile(browser.name);
-        let headless = chrome::start_headless(&browser, &profile)
-            .map_err(|error| format!("The browser did not start: {error}"))?;
-        let (cdp, events) = Cdp::connect(headless.to_browser, headless.from_browser);
-        let only_pages = json!([{ "type": "page" }]);
-        for (method, params) in [
-            ("Browser.getVersion", json!({})),
-            (
-                "Browser.setDownloadBehavior",
-                json!({ "behavior": "deny", "eventsEnabled": true }),
-            ),
-            (
-                "Target.setDiscoverTargets",
-                json!({ "discover": true, "filter": only_pages }),
-            ),
-            // Every page waits for this program to set it up before it runs.
-            (
-                "Target.setAutoAttach",
-                json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": only_pages }),
-            ),
-        ] {
-            cdp.call(None, method, params).await.map_err(|error| {
-                self.place.log(&format!("{} did not start: {error}", browser.name));
-                format!("The browser did not start ({error}). If its profile is open in a window, close that window.")
-            })?;
-        }
+        let mut tries = 0;
+        let (cdp, events, process) = loop {
+            let headless = chrome::start_headless(&browser, &profile)
+                .map_err(|error| format!("The browser did not start: {error}"))?;
+            let (cdp, events) = Cdp::connect(headless.to_browser, headless.from_browser);
+            match greet(&cdp).await {
+                Ok(()) => break (cdp, events, headless.process),
+                // One that ended a moment ago may still hold the profile, and
+                // the new one leaves at once.
+                Err(_) if cdp.is_closed() && tries < 3 => {
+                    tries += 1;
+                    sleep(Duration::from_millis(500)).await;
+                }
+                Err(error) => {
+                    self.place
+                        .log(&format!("{} did not start: {error}", browser.name));
+                    return Err(format!("The browser did not start ({error}). If its profile is open in a window, close that window."));
+                }
+            }
+        };
         self.place.log(&format!("{} started", browser.name));
         // The tab it was started for is about to open.
         self.state().last_tab = Instant::now();
         tokio::spawn(self.clone().listen(cdp.clone(), events));
+        let (engine, resting) = (self.clone(), cdp.clone());
+        tokio::spawn(async move {
+            while tokio::time::timeout(REST_AFTER / 4, resting.closed())
+                .await
+                .is_err()
+            {
+                engine.rest(&resting).await;
+            }
+        });
         *running = Some(Running {
             cdp: cdp.clone(),
-            process: headless.process,
+            process,
             browser: browser.name,
         });
         Ok(cdp)
@@ -249,8 +269,13 @@ impl Engine {
         ending.cdp.tell(None, "Browser.close", json!({}));
         let _ = tokio::time::timeout(Duration::from_secs(5), ending.cdp.closed()).await;
         let ended = tokio::task::spawn_blocking(move || {
-            // Dropped here if it does not end: the job ends it.
-            ending.process.wait(Duration::from_secs(5))
+            let clean = ending.process.wait(Duration::from_secs(5));
+            if !clean {
+                ending.process.end();
+                // Its profile is free once it is gone.
+                ending.process.wait(Duration::from_secs(5));
+            }
+            clean
         });
         let clean = ended.await.unwrap_or(false);
         self.place.log(if clean {
@@ -479,6 +504,13 @@ impl Engine {
             .map(|tab| tab.id)
     }
 
+    /// Changes what only this program needs to know of tab `id`.
+    fn with_tab_mut(&self, id: u32, change: impl FnOnce(&mut Tab)) {
+        if let Some(tab) = self.state().tabs.iter_mut().find(|tab| tab.id == id) {
+            change(tab);
+        }
+    }
+
     fn with_tab<T>(&self, id: u32, read: impl FnOnce(&Tab) -> T) -> Option<T> {
         self.state().tabs.iter().find(|tab| tab.id == id).map(read)
     }
@@ -487,16 +519,27 @@ impl Engine {
 
     /// Does `action` for `who`.
     pub async fn act(self: &Arc<Self>, who: &Who, action: Action) -> Reply {
-        self.state().acting += 1;
+        *self.state().acting.entry(who.conversation).or_default() += 1;
         let reply = self.run(who, action).await;
-        let current = {
-            let mut state = self.state();
-            state.acting -= 1;
-            state.current.get(&who.conversation).copied()
-        };
-        if let Some(id) = current {
-            self.update(id, |tab| tab.busy = false);
+        {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            let still = state.acting.get_mut(&who.conversation).map(|acting| {
+                *acting -= 1;
+                *acting
+            });
+            if still == Some(0) {
+                state.acting.remove(&who.conversation);
+            }
+            // All of them: what it did in one may have opened another.
+            for tab in &mut state.tabs {
+                if tab.who.conversation == who.conversation && tab.busy {
+                    tab.busy = false;
+                    tab.used = Instant::now();
+                }
+            }
         }
+        self.changed();
         reply.unwrap_or_else(Reply::Failed)
     }
 
@@ -653,6 +696,7 @@ impl Engine {
                 self.owned(who, id)?;
                 let cdp = self.browser().await?;
                 self.state().current.insert(who.conversation, id);
+                self.wake(&cdp, id).await;
                 // A tab that opened from another shares its window, and only
                 // the one in front is drawn.
                 self.call(&cdp, id, "Page.bringToFront", json!({})).await?;
@@ -696,7 +740,9 @@ impl Engine {
             .get(&who.conversation)
             .copied()
             .ok_or("You have no tab open. Open one with skynnet_open first.")?;
-        Ok((self.browser().await?, id))
+        let cdp = self.browser().await?;
+        self.wake(&cdp, id).await;
+        Ok((cdp, id))
     }
 
     fn owned(&self, who: &Who, id: u32) -> Result<(), String> {
@@ -766,6 +812,102 @@ impl Engine {
             .add(target, session, who.clone(), address::BLANK.to_owned());
         self.changed();
         Ok(id)
+    }
+
+    /// The window tab `id` is in.
+    async fn window(&self, cdp: &Cdp, id: u32) -> Option<i64> {
+        let target = self.with_tab(id, |tab| tab.target.clone())?;
+        cdp.call(
+            None,
+            "Browser.getWindowForTarget",
+            json!({ "targetId": target }),
+        )
+        .await
+        .ok()?["windowId"]
+            .as_i64()
+    }
+
+    /// Minimises a window or brings it back. A page that believes it is in
+    /// use is drawn anyway, so its tabs are told too.
+    async fn set_window(&self, cdp: &Cdp, window: i64, tabs: &[u32], rests: bool) -> bool {
+        for id in tabs {
+            let _ = self
+                .call(
+                    cdp,
+                    *id,
+                    "Emulation.setFocusEmulationEnabled",
+                    json!({ "enabled": !rests }),
+                )
+                .await;
+        }
+        let how = if rests { "minimized" } else { "normal" };
+        let set = cdp
+            .call(
+                None,
+                "Browser.setWindowBounds",
+                json!({ "windowId": window, "bounds": { "windowState": how } }),
+            )
+            .await
+            .is_ok();
+        for id in tabs {
+            self.with_tab_mut(*id, |tab| tab.resting = rests && set);
+        }
+        set
+    }
+
+    /// Has tab `id` drawn again, if it was resting.
+    async fn wake(&self, cdp: &Cdp, id: u32) {
+        let _one_at_a_time = self.windows.lock().await;
+        if self.with_tab(id, |tab| tab.resting) != Some(true) {
+            return;
+        }
+        if let Some(window) = self.window(cdp, id).await {
+            let tabs = self.tabs_by_window(cdp).await.remove(&window);
+            self.set_window(cdp, window, &tabs.unwrap_or_default(), false)
+                .await;
+        }
+    }
+
+    /// Stops drawing the windows where no tab is used or watched.
+    async fn rest(&self, cdp: &Cdp) {
+        let _one_at_a_time = self.windows.lock().await;
+        let ripe = self
+            .state()
+            .tabs
+            .iter()
+            .any(|tab| !tab.resting && tab.used.elapsed() >= REST_AFTER);
+        if !ripe {
+            return;
+        }
+        for (window, tabs) in self.tabs_by_window(cdp).await {
+            let resting = |id: &u32| self.with_tab(*id, |tab| tab.resting) == Some(true);
+            if tabs.iter().all(|id| self.unused(*id, REST_AFTER)) && !tabs.iter().all(resting) {
+                self.set_window(cdp, window, &tabs, true).await;
+            }
+        }
+    }
+
+    /// The tabs in each window: one that opened from another shares its.
+    async fn tabs_by_window(&self, cdp: &Cdp) -> HashMap<i64, Vec<u32>> {
+        let tabs: Vec<u32> = self.state().tabs.iter().map(|tab| tab.id).collect();
+        let mut windows: HashMap<i64, Vec<u32>> = HashMap::new();
+        for id in tabs {
+            if let Some(window) = self.window(cdp, id).await {
+                windows.entry(window).or_default().push(id);
+            }
+        }
+        windows
+    }
+
+    /// Whether nobody has used or watched tab `id` for `time`.
+    fn unused(&self, id: u32, time: Duration) -> bool {
+        let state = self.state();
+        state.tabs.iter().any(|tab| {
+            tab.id == id
+                && tab.used.elapsed() >= time
+                && !state.watchers.contains_key(&id)
+                && !state.acting.contains_key(&tab.who.conversation)
+        })
     }
 
     /// Takes tab `id` to `url`.
@@ -1115,7 +1257,11 @@ impl Engine {
             state.last_agent = Instant::now();
             state.stopped.remove(&id);
             state.current.remove(&id);
+            for tab in &mut state.tabs {
+                tab.left |= tab.who.conversation == id;
+            }
         }
+        self.changed();
         let engine = self.clone();
         tokio::spawn(async move {
             sleep(engine.place.linger).await;
@@ -1127,7 +1273,8 @@ impl Engine {
         });
     }
 
-    /// Closes the browser when it has had no tabs for a while. Returns when
+    /// Closes the tabs nobody uses any more, and the browser when it has had
+    /// none for a while. Returns when
     /// there have been no agents for a while: the daemon is not needed.
     pub async fn tend(&self) {
         let idle = self.place.idle;
@@ -1137,7 +1284,9 @@ impl Engine {
                 let state = self.state();
                 (
                     state.agents == 0 && state.paused == 0 && state.last_agent.elapsed() >= idle,
-                    state.tabs.is_empty() && state.acting == 0 && state.last_tab.elapsed() >= idle,
+                    state.tabs.is_empty()
+                        && state.acting.is_empty()
+                        && state.last_tab.elapsed() >= idle,
                 )
             };
             if alone {
@@ -1145,6 +1294,12 @@ impl Engine {
             }
             if no_tabs {
                 self.close_browser().await;
+            }
+            let tabs: Vec<u32> = self.state().tabs.iter().map(|tab| tab.id).collect();
+            for id in tabs {
+                if self.unused(id, idle * FORGOTTEN) {
+                    let _ = self.close_tab(id).await;
+                }
             }
         }
     }
@@ -1189,7 +1344,7 @@ impl Engine {
                     "url": tab.url,
                     "title": tab.title,
                     "loading": tab.loading,
-                    "agent": { "name": tab.who.name, "colour": tab.who.colour, "process": tab.who.process },
+                    "agent": { "name": tab.who.name, "colour": tab.who.colour, "process": tab.who.process, "left": tab.left },
                     "doing": tab.doing,
                     "busy": tab.busy,
                     "stopped": state.stopped.contains(&tab.who.conversation),
@@ -1223,6 +1378,7 @@ impl Engine {
         let Some(cdp) = self.browser_now().await else {
             return;
         };
+        self.wake(&cdp, id).await;
         let _ = self
             .call(
                 &cdp,
@@ -1273,6 +1429,11 @@ impl Engine {
                 }
                 !watchers.is_empty()
             });
+            for tab in &mut state.tabs {
+                if idle.contains(&tab.id) {
+                    tab.used = Instant::now();
+                }
+            }
             idle
         };
         if idle.is_empty() {
@@ -1402,12 +1563,39 @@ impl State {
             loading: false,
             doing: Value::Null,
             busy: false,
+            used: Instant::now(),
+            resting: false,
+            left: false,
             pointer: None,
             world: None,
             notes: Vec::new(),
         });
         id
     }
+}
+
+/// What the browser must know before its first page.
+async fn greet(cdp: &Cdp) -> Result<(), String> {
+    let only_pages = json!([{ "type": "page" }]);
+    for (method, params) in [
+        ("Browser.getVersion", json!({})),
+        (
+            "Browser.setDownloadBehavior",
+            json!({ "behavior": "deny", "eventsEnabled": true }),
+        ),
+        (
+            "Target.setDiscoverTargets",
+            json!({ "discover": true, "filter": only_pages }),
+        ),
+        // Every page waits for this program to set it up before it runs.
+        (
+            "Target.setAutoAttach",
+            json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": only_pages }),
+        ),
+    ] {
+        cdp.call(None, method, params).await?;
+    }
+    Ok(())
 }
 
 /// Prepares a page before it runs: nothing it does may open something on the
