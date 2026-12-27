@@ -1,0 +1,47 @@
+[package]
+name = "browser-skynnet"
+version = "0.1.0"
+edition = "2021"
+description = "A web browser AI agents drive in the background, as an MCP server."
+publish = false
+
+[dependencies]
+# The pictures and frames of a page come in base64.
+base64 = "0.22"
+serde_json = { version = "1", features = ["preserve_order"] }
+# The pipe is read and written at once, by several agents at a time.
+tokio = { version = "1", features = [
+  "io-std",
+  "io-util",
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = [
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# A small program that starts fast matters more than build time: one copy runs
+# for every agent that is open.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
