@@ -89,7 +89,7 @@ Para olvidar todas las sesiones: `browser-skynnet stop`, y borra las carpetas `p
 
 ## Verlo trabajar
 
-El programa ofrece una vista en vivo: las pestañas, la imagen de la página, el puntero de cada agente y un botón para detenerlo. También cuenta cada paso de los agentes, sin lo que escriben. Terminal_Duck la muestra en la pestaña «Código» de su panel lateral, junto a la actividad de las terminales. El protocolo está descrito en [`src/view.rs`](src/view.rs).
+El programa ofrece una vista en vivo: las pestañas, la imagen de la página, el puntero de cada agente y un botón para detenerlo. También cuenta cada paso de los agentes, sin lo que escriben. Terminal_Duck la muestra en la pestaña «Navegador» de su panel lateral, junto a la actividad de las terminales. El protocolo está descrito en [`src/view.rs`](src/view.rs).
 
 ## Cómo funciona
 
