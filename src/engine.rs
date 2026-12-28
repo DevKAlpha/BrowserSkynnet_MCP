@@ -9,9 +9,9 @@
 //! one window only the tab in front is drawn, and the others could be neither
 //! photographed nor watched.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -45,6 +45,8 @@ const REST_AFTER: Duration = Duration::from_secs(5);
 /// A tab nobody uses or watches closes after this many times what the
 /// browser waits without tabs: agents rarely close theirs.
 const FORGOTTEN: u32 = 6;
+/// What the agents did last, for whoever starts to watch later.
+const STEPS_KEPT: usize = 60;
 /// Characters of text and elements an agent reads after an action, and when
 /// it asks to read.
 const AFTER_ACTION: (usize, usize) = (3000, 120);
@@ -92,6 +94,17 @@ struct Tab {
     notes: Vec<String>,
 }
 
+/// Something an agent did. What it types is never here, only where.
+struct Step {
+    /// They are numbered in order, from 1.
+    number: u64,
+    /// When, in milliseconds since 1970.
+    at: u64,
+    tab: u32,
+    who: Who,
+    doing: Value,
+}
+
 /// A picture of a tab, as it changes.
 pub struct Frame {
     pub tab: u32,
@@ -115,6 +128,8 @@ pub type Frames = watch::Sender<Option<Arc<Frame>>>;
 struct State {
     tabs: Vec<Tab>,
     last_id: u32,
+    steps: VecDeque<Step>,
+    last_step: u64,
     /// The tab each conversation works in.
     current: HashMap<u64, u32>,
     /// Conversations the user stopped.
@@ -168,6 +183,8 @@ impl Engine {
             state: Mutex::new(State {
                 tabs: Vec::new(),
                 last_id: 0,
+                steps: VecDeque::new(),
+                last_step: 0,
                 current: HashMap::new(),
                 stopped: HashSet::new(),
                 sessions: HashMap::new(),
@@ -777,6 +794,25 @@ impl Engine {
 
     /// Says what the agent does, for whoever watches.
     fn doing(&self, id: u32, doing: Value) {
+        {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            if let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) {
+                state.last_step += 1;
+                state.steps.push_back(Step {
+                    number: state.last_step,
+                    at: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |since| since.as_millis() as u64),
+                    tab: id,
+                    who: tab.who.clone(),
+                    doing: doing.clone(),
+                });
+                if state.steps.len() > STEPS_KEPT {
+                    state.steps.pop_front();
+                }
+            }
+        }
         self.update(id, |tab| {
             tab.doing = doing;
             tab.busy = true;
@@ -1353,6 +1389,26 @@ impl Engine {
             })
             .collect();
         json!({ "tabs": tabs })
+    }
+
+    /// What the agents did after step `after`, and the number of the last one.
+    pub fn steps(&self, after: u64) -> (Vec<Value>, u64) {
+        let state = self.state();
+        let steps = state
+            .steps
+            .iter()
+            .filter(|step| step.number > after)
+            .map(|step| {
+                json!({
+                    "number": step.number,
+                    "at": step.at,
+                    "tab": step.tab,
+                    "agent": { "name": step.who.name, "colour": step.who.colour, "process": step.who.process },
+                    "doing": step.doing,
+                })
+            })
+            .collect();
+        (steps, state.last_step)
     }
 
     /// Sends the frames of tab `id` to `frames`, for the live view `link`,

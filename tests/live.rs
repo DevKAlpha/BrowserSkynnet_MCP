@@ -148,6 +148,33 @@ fn whoever_watches_sees_the_agent_work() {
     assert_eq!(tab["doing"], json!({ "what": "click", "on": "Press" }));
     assert_eq!(tab["busy"], false);
 
+    // Every step is told, in order, and never what was typed.
+    let mut late = Viewer::connect(&home);
+    let (said, _) = late.during(400);
+    let steps: Vec<_> = said
+        .iter()
+        .filter_map(|json| json["steps"].as_array())
+        .flatten()
+        .map(|step| {
+            (
+                step["number"].as_u64().unwrap(),
+                step["doing"]["what"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(steps, [(1, json!("open")), (2, json!("click"))]);
+    agent.does("snapshot", json!({}));
+    let (said, _) = late.during(400);
+    let steps: Vec<_> = said
+        .iter()
+        .filter_map(|json| json["steps"].as_array())
+        .flatten()
+        .collect();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(steps[0]["number"], 3);
+    assert_eq!(steps[0]["agent"]["name"], "Claude Code");
+    drop(late);
+
     viewer.say(json!({ "do": "unwatch" }));
     viewer.during(300);
     let (_, frames) = viewer.during(500);

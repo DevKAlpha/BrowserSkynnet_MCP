@@ -14,7 +14,9 @@
 //!
 //! - Kind 1, JSON: `{"tabs":[…]}` when it connects and whenever they change,
 //!   or `{"pointer":{"tab":3,"x":10,"y":20,"click":true}}`. The agent of a
-//!   tab is `left` when it ended and the tab is about to close.
+//!   tab is `left` when it ended and the tab is about to close. Also
+//!   `{"steps":[{"number":7,"at":…,"tab":3,"agent":{…},"doing":{…}}]}`: what
+//!   the agents did, the last ones when it connects and then each new one.
 //! - Kind 2, a frame: the tab, the width and the height of the page in CSS
 //!   pixels (four bytes each, little endian), and a JPEG.
 //!
@@ -85,6 +87,7 @@ pub async fn serve(engine: Arc<Engine>, link: Link<NamedPipeServer>, id: u64) {
     let mut pointers = engine.pointers();
     let (frames, mut frame) = watch::channel::<Option<Arc<Frame>>>(None);
     changes.mark_changed();
+    let mut told = 0;
     loop {
         let packet = tokio::select! {
             line = asked.recv() => {
@@ -95,7 +98,13 @@ pub async fn serve(engine: Arc<Engine>, link: Link<NamedPipeServer>, id: u64) {
             }
             Ok(()) = changes.changed() => {
                 changes.mark_unchanged();
-                json_packet(&engine.tabs())
+                let mut packets = json_packet(&engine.tabs());
+                let (steps, last) = engine.steps(told);
+                told = last;
+                if !steps.is_empty() {
+                    packets.extend(json_packet(&json!({ "steps": steps })));
+                }
+                packets
             }
             Ok(()) = frame.changed() => {
                 let Some(frame) = frame.borrow_and_update().clone() else { continue };
