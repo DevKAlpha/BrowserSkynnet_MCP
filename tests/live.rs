@@ -127,9 +127,12 @@ fn whoever_watches_sees_the_agent_work() {
 
     viewer.say(json!({ "do": "watch", "tab": id }));
     assert!(viewer.sees(), "no first frame");
+    // While the agent works, and a moment after, there are more frames.
+    viewer.during(900);
     let (_, frames) = viewer.during(1500);
-    // The page moves all the time: there is video, but no more than needed.
-    assert!((2..=24).contains(&frames.len()), "{} frames", frames.len());
+    // The page moves alone all the time: there is video, but no more than
+    // needed. One frame each 66 ms, and the two that were on their way.
+    assert!((2..=25).contains(&frames.len()), "{} frames", frames.len());
     for (tab, width, jpeg) in &frames {
         assert_eq!((*tab, *width), (id, 1280));
         assert_eq!(jpeg[..2], [0xff, 0xd8]);
@@ -137,13 +140,16 @@ fn whoever_watches_sees_the_agent_work() {
 
     agent.does("click", json!({ "ref": reference(&page, "Press") }));
     let (said, _) = viewer.during(300);
-    let pointer = said
-        .iter()
-        .find_map(|json| json.get("pointer"))
-        .expect("no pointer");
-    assert_eq!(pointer["tab"], id);
-    assert_eq!(pointer["click"], true);
-    assert!(pointer["x"].as_f64().unwrap() > 0.0);
+    // It goes there first, and presses once it is there.
+    let pointers: Vec<_> = said.iter().filter_map(|json| json.get("pointer")).collect();
+    let (first, last) = (pointers[0], pointers[pointers.len() - 1]);
+    assert_eq!((&first["tab"], &last["tab"]), (&json!(id), &json!(id)));
+    assert_eq!(
+        (&first["click"], &last["click"]),
+        (&json!(false), &json!(true))
+    );
+    assert!(first["ms"].as_u64().unwrap() > 100, "{first}");
+    assert_eq!((&first["x"], &first["y"]), (&last["x"], &last["y"]));
     let tab = &tabs(&said)[0];
     assert_eq!(tab["doing"], json!({ "what": "click", "on": "Press" }));
     assert_eq!(tab["busy"], false);
@@ -195,6 +201,67 @@ fn whoever_watches_sees_the_agent_work() {
     assert!(tabs(&said).is_empty());
     let gone = agent.try_use("snapshot", json!({})).unwrap_err();
     assert!(gone.contains("no tab open"), "{gone}");
+}
+
+/// The number after `name=` in the title of `page`.
+fn count(page: &str, name: &str) -> usize {
+    let (_, rest) = page.split_once(&format!("{name}=")).unwrap();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().unwrap()
+}
+
+#[test]
+fn who_watches_sees_it_move_and_nobody_else_waits() {
+    let home = home("smooth");
+    let _daemon = Daemon(home.clone());
+    let mut agent = Agent::start(&home, "claude-code");
+    let url = json!({ "url": format!("{}/tall", site()) });
+    let far = "a text long enough to be typed in pieces";
+
+    // Nobody watches: everything is done at once.
+    let page = agent.does("open", url.clone());
+    let field = reference(&page, "Far");
+    let page = agent.does("type", json!({ "ref": field, "text": far }));
+    assert!(page.contains(&format!("value={far} ")), "{page}");
+    assert_eq!(count(&page, "inputs"), 1, "{page}");
+    assert!(count(&page, "scrolls") <= 2, "{page}");
+
+    let mut viewer = Viewer::connect(&home);
+    let (said, _) = viewer.during(300);
+    viewer.say(json!({ "do": "watch", "tab": tabs(&said)[0]["id"] }));
+    assert!(viewer.sees(), "no first frame");
+    let page = agent.does("navigate", url);
+    let page = agent.does(
+        "type",
+        json!({ "ref": reference(&page, "Far"), "text": far }),
+    );
+    assert!(page.contains(&format!("value={far} ")), "{page}");
+    assert!(count(&page, "inputs") > 5, "{page}");
+    assert!(count(&page, "scrolls") > 5, "{page}");
+
+    // What is in view is pressed where it is, and where the pointer is.
+    let before = count(&page, "scrolls");
+    viewer.during(200);
+    let page = agent.does("click", json!({ "ref": reference(&page, "Press") }));
+    assert_eq!(count(&page, "scrolls"), before, "{page}");
+    let (said, _) = viewer.during(300);
+    let pressed = said
+        .iter()
+        .filter_map(|json| json.get("pointer"))
+        .find(|pointer| pointer["click"] == true)
+        .expect("it did not press");
+    let at = |side: &str| pressed[side].as_f64().unwrap().round() as i64;
+    let (_, place) = page.split_once("at=").unwrap();
+    let (place, _) = place.split_once('.').unwrap();
+    let place: Vec<i64> = place.split(',').map(|side| side.parse().unwrap()).collect();
+    assert!(
+        (place[0] - at("x")).abs() <= 1 && (place[1] - at("y")).abs() <= 1,
+        "{page} {pressed}"
+    );
+
+    let before = count(&page, "scrolls");
+    let page = agent.does("scroll", json!({ "direction": "up" }));
+    assert!(count(&page, "scrolls") > before + 5, "{page}");
 }
 
 #[test]

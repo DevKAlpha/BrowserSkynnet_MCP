@@ -13,8 +13,10 @@
 //! rest in four bytes (little endian), and the rest.
 //!
 //! - Kind 1, JSON: `{"tabs":[…]}` when it connects and whenever they change,
-//!   or `{"pointer":{"tab":3,"x":10,"y":20,"click":true}}`. The agent of a
-//!   tab is `left` when it ended and the tab is about to close. Also
+//!   or `{"pointer":{"tab":3,"x":10,"y":20,"click":false,"ms":340}}`: the
+//!   pointer goes there in that time, slow at both ends, or with `click` it
+//!   presses there now. The agent of a tab is `left` when it ended and the
+//!   tab is about to close. Also
 //!   `{"steps":[{"number":7,"at":…,"tab":3,"agent":{…},"doing":{…}}]}`: what
 //!   the agents did, the last ones when it connects and then each new one.
 //! - Kind 2, a frame: the tab, the width and the height of the page in CSS
@@ -112,7 +114,7 @@ pub async fn serve(engine: Arc<Engine>, link: Link<NamedPipeServer>, id: u64) {
             }
             pointer = pointers.recv() => match pointer {
                 Ok(at) => json_packet(&json!({
-                    "pointer": { "tab": at.tab, "x": at.x, "y": at.y, "click": at.click }
+                    "pointer": { "tab": at.tab, "x": at.x, "y": at.y, "click": at.click, "ms": at.time.as_millis() as u64 }
                 })),
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,

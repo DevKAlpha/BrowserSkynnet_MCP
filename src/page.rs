@@ -107,26 +107,58 @@ pub const SNAPSHOT: &str = r##"function (arg) {
   });
 }"##;
 
+/// Part of the scripts that scroll. `slide(moves)` takes each `box` from
+/// `x`, `y` to `toX`, `toY`, slow at both ends, for whoever watches the page.
+macro_rules! slide {
+    () => {
+        r##"
+  const slide = async (moves) => {
+    const far = Math.max(0, ...moves.map((move) => Math.hypot(move.toX - move.x, move.toY - move.y)));
+    if (far < 1) return;
+    const time = Math.min(900, 280 + far * 0.4);
+    const start = performance.now();
+    // A page that is not drawn has no frames: the clock goes on without them.
+    const frame = () => new Promise((go) => {
+      const late = setTimeout(go, 50);
+      requestAnimationFrame(() => { clearTimeout(late); go(); });
+    });
+    for (let part = 0; part < 1;) {
+      await frame();
+      part = Math.min(1, (performance.now() - start) / time);
+      const done = part < 0.5 ? 4 * part ** 3 : 1 - (2 - 2 * part) ** 3 / 2;
+      for (const { box, x, y, toX, toY } of moves) {
+        box.scrollTo({ left: x + (toX - x) * done, top: y + (toY - y) * done, behavior: 'instant' });
+      }
+    }
+  };
+"##
+    };
+}
+
 /// Finds the element `ref` of the last snapshot, brings it into view and
 /// says what it is and where to click it, in CSS pixels. When something else
 /// is on top of it, says what. With `select`, it also gets the keyboard and
 /// its text is selected, so typing replaces it. Argument: `{ ref, select }`.
-pub const TARGET: &str = r##"function (arg) {
+pub const TARGET: &str = concat!(
+    r##"async function (arg) {
+"##,
+    slide!(),
+    r##"
   const own = globalThis.skynnet;
   const el = own && own.refs && own.refs.get(arg.ref);
   if (!el || !el.isConnected) return JSON.stringify({ found: false });
-  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-  if (arg.select) {
-    el.focus();
-    if (typeof el.select === 'function') el.select();
-    else if (el.isContentEditable) {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const selection = getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-  }
+  const center = () => el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  // Every part of the page that scrolls to bring it into view, all at once.
+  const bring = async () => {
+    if (!arg.smooth) return center();
+    const boxes = new Set([document.scrollingElement || document.documentElement]);
+    for (let at = el.parentNode; at; at = at.parentNode || at.host) if (at instanceof Element) boxes.add(at);
+    const moves = [...boxes].map((box) => ({ box, x: box.scrollLeft, y: box.scrollTop }));
+    center();
+    for (const move of moves) Object.assign(move, { toX: move.box.scrollLeft, toY: move.box.scrollTop });
+    await slide(moves.filter((move) => move.x !== move.toX || move.y !== move.toY));
+    center();
+  };
   const clean = (text) => (text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const middle = (box) => ({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
   const top = (point) => {
@@ -143,8 +175,27 @@ pub const TARGET: &str = r##"function (arg) {
     return false;
   };
   const reaches = (at) => at && (holds(el, at) || at.closest('label')?.control === el || (at.contains(el) && !at.matches('body, html') && getComputedStyle(at).cursor === 'pointer'));
-  const points = [middle(el.getBoundingClientRect()), ...[...el.getClientRects()].slice(0, 4).map(middle)];
-  const point = points.find((each) => reaches(top(each)));
+  const look = () => {
+    const points = [middle(el.getBoundingClientRect()), ...[...el.getClientRects()].slice(0, 4).map(middle)];
+    return [points, points.find((each) => reaches(top(each)))];
+  };
+  // Pressed where it is, if it can be: the page only moves when it must.
+  let [points, point] = look();
+  if (!point) {
+    await bring();
+    [points, point] = look();
+  }
+  if (arg.select) {
+    el.focus();
+    if (typeof el.select === 'function') el.select();
+    else if (el.isContentEditable) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  }
   const over = point ? null : top(points[0]);
   const tag = el.tagName;
   const type = tag === 'INPUT' ? el.type : '';
@@ -162,7 +213,8 @@ pub const TARGET: &str = r##"function (arg) {
     covered: over ? clean(over.getAttribute('aria-label') || over.id || over.innerText || over.tagName.toLowerCase()) || over.tagName.toLowerCase() : null,
     name: clean(el.getAttribute('aria-label') || (el.labels && el.labels[0]?.firstChild?.textContent) || (tag === 'SELECT' ? '' : el.innerText) || el.getAttribute('placeholder') || (type === 'password' ? '' : el.value) || ''),
   });
-}"##;
+}"##
+);
 
 /// Gives the element `ref` a value that is not typed letter by letter: the
 /// option of a list, by its text, or a date, a time, a colour or a number of
@@ -220,7 +272,11 @@ pub const QUIET: &str = r##"function (arg) {
 
 /// Scrolls by `pages` screens, down or up: the page, or the largest part of
 /// it that scrolls when the page itself does not. Argument: `{ down, pages }`.
-pub const SCROLL: &str = r##"function (arg) {
+pub const SCROLL: &str = concat!(
+    r##"async function (arg) {
+"##,
+    slide!(),
+    r##"
   const page = document.scrollingElement || document.documentElement;
   let box = page;
   if (page.scrollHeight <= innerHeight + 2) {
@@ -233,9 +289,13 @@ pub const SCROLL: &str = r##"function (arg) {
     }
   }
   const before = box.scrollTop;
-  box.scrollBy({ top: (arg.down ? 1 : -1) * box.clientHeight * 0.85 * arg.pages, behavior: 'instant' });
+  const by = (arg.down ? 1 : -1) * box.clientHeight * 0.85 * arg.pages;
+  const to = Math.max(0, Math.min(box.scrollHeight - box.clientHeight, before + by));
+  if (arg.smooth) await slide([{ box, x: box.scrollLeft, y: before, toX: box.scrollLeft, toY: to }]);
+  box.scrollTo({ top: before + by, behavior: 'instant' });
   return JSON.stringify({ moved: box.scrollTop !== before, bottom: box.scrollTop + box.clientHeight >= box.scrollHeight - 2 });
-}"##;
+}"##
+);
 
 /// The marks around everything that comes from a page.
 const OPEN_MARK: &str = "<page-content>";
@@ -393,14 +453,15 @@ mod tests {
             TARGET,
             &json!({ "ref": "e1\"); alert(1); (\"", "select": false }),
         );
-        assert!(script.starts_with("(function (arg)"));
+        assert!(script.starts_with("(async function (arg)"));
         assert!(script.ends_with(r#"({"ref":"e1\"); alert(1); (\"","select":false})"#));
     }
 
     #[test]
     fn every_script_is_one_function() {
         for script in [SNAPSHOT, TARGET, SET_VALUE, STATE, QUIET, SCROLL] {
-            assert!(script.starts_with("function ("));
+            let function = script.strip_prefix("async ").unwrap_or(script);
+            assert!(function.starts_with("function ("));
             assert!(script.trim_end().ends_with('}'));
             assert_eq!(script.matches('{').count(), script.matches('}').count());
         }

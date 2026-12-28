@@ -115,11 +115,12 @@ Medido en un portátil con 12 hilos, Windows 11 y Chrome 159. El porcentaje es d
 | Sin agentes que naveguen | cerrado | cerrado |
 | Dos páginas quietas | 161 MB, 2,3 % | 0,9 MB, 0 % |
 | Páginas animadas que nadie usa ni mira | 346 MB, menos de 3 % | 2 MB, 0 % |
-| Páginas animadas, con una vista en vivo | 387 MB, cerca de 100 % | 2 MB, 1,6 % |
+| Páginas animadas, con una vista en vivo | 387 MB, cerca de 120 % | 2 MB, 1,6 % |
+| Un agente que se desplaza o escribe, con una vista en vivo | entre 100 % y 170 %, mientras dura | |
 
-Abrir la primera página tarda unos 0,7 s más lo que tarde el sitio; un clic, unos 0,25 s.
+Abrir la primera página tarda unos 0,7 s más lo que tarde el sitio; un clic, unos 0,25 s. Con la vista en vivo abierta un clic tarda cerca de 1 s, porque el puntero viaja, la página se desplaza y el texto se escribe a un ritmo que se puede seguir. Sin nadie mirando no se espera nada de eso.
 
-- El video se genera solo mientras alguien lo mira, a 15 cuadros por segundo como mucho.
+- El video se genera solo mientras alguien lo mira, a unos 30 cuadros por segundo mientras el agente trabaja y a 15 como mucho mientras la página se mueve sola.
 - Una página que nadie usa ni mira durante 5 s deja de dibujarse.
 - Una pestaña olvidada se cierra a los 30 minutos. Las de un agente que terminó, a los 2 minutos.
 - El navegador se cierra tras 5 minutos sin pestañas, y el daemon tras 5 minutos sin agentes.

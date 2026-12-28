@@ -17,7 +17,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc, watch};
-use tokio::time::sleep;
+use tokio::time::{sleep, sleep_until};
 
 use crate::address;
 use crate::cdp::{Cdp, Event};
@@ -34,11 +34,20 @@ const LOAD_LIMIT: Duration = Duration::from_secs(10);
 /// A page that can be read is not waited for longer than this, though some
 /// picture or advertisement of it is still on its way.
 const READABLE_LIMIT: Duration = Duration::from_secs(4);
-/// How long the pointer takes to reach its target in the live view. Nobody
-/// waits for it when nobody watches.
-const GLIDE: Duration = Duration::from_millis(320);
-/// At most this many frames a second: enough to follow, cheap to make.
-const FRAME_EVERY: Duration = Duration::from_millis(66);
+/// The least time between frames: little while the agent does something, to
+/// see it move, and more while the page moves alone, to make fewer.
+const FRAME_AT_WORK: Duration = Duration::from_millis(22);
+const FRAME_ALONE: Duration = Duration::from_millis(66);
+/// Frames on their way at once: the next one is made while one is sent.
+const FRAMES_AT_ONCE: u32 = 2;
+/// What an action started goes on moving for a moment.
+const STILL_AT_WORK: Duration = Duration::from_millis(800);
+/// How long the pointer stays on its target before it presses, and how long
+/// it presses, for whoever watches.
+const PRESS: Duration = Duration::from_millis(70);
+/// Whoever watches sees a text appear in this many pieces at most.
+const TYPED_IN: usize = 30;
+const TYPE_EVERY: Duration = Duration::from_millis(26);
 /// A page nobody uses or watches for this long stops being drawn, as one in
 /// a minimised window: what moves in it costs nothing.
 const REST_AFTER: Duration = Duration::from_secs(5);
@@ -85,8 +94,10 @@ struct Tab {
     resting: bool,
     /// Its agent ended: it stays a while, to be looked at.
     left: bool,
-    /// Where the agent's pointer was last, in CSS pixels of the page.
-    pointer: Option<(f64, f64)>,
+    /// Where the agent's pointer is, in CSS pixels of the page.
+    pointer: (f64, f64),
+    /// When the live view may ask for another frame.
+    next_frame: Instant,
     /// The world the scripts of this program run in, until the page changes.
     world: Option<i64>,
     /// What the agent must know and did not ask: a message the page showed,
@@ -119,7 +130,16 @@ pub struct Pointer {
     pub tab: u32,
     pub x: f64,
     pub y: f64,
+    /// It presses there, now.
     pub click: bool,
+    /// How long it takes to get there.
+    pub time: Duration,
+}
+
+/// How long the pointer takes to go `far` pixels: a person's hand takes
+/// longer to go further, but not as much longer.
+fn glide_time(far: f64) -> Duration {
+    Duration::from_millis((140.0 + far.max(0.0).sqrt() * 16.0).min(620.0) as u64)
 }
 
 /// Where a live view gets its frames: the newest one replaces the others.
@@ -591,7 +611,7 @@ impl Engine {
                     ));
                 }
                 self.doing(id, json!({ "what": "click", "on": found.name }));
-                self.point(id, &found).await;
+                let found = self.reach(&cdp, id, &target, found).await?;
                 self.allowed(who)?;
                 self.click(&cdp, id, &found).await?;
                 self.settle(&cdp, id).await;
@@ -606,7 +626,7 @@ impl Engine {
                 let (cdp, id) = self.mine(who).await?;
                 let found = self.find(&cdp, id, &target, false).await?;
                 self.doing(id, json!({ "what": "type", "on": found.name }));
-                self.point(id, &found).await;
+                let found = self.reach(&cdp, id, &target, found).await?;
                 self.allowed(who)?;
                 match found.kind.as_str() {
                     "file" => {
@@ -619,8 +639,7 @@ impl Engine {
                         self.click(&cdp, id, &found).await?;
                         // Selected, so the text replaces what the field held.
                         self.find(&cdp, id, &target, true).await?;
-                        self.call(&cdp, id, "Input.insertText", json!({ "text": text }))
-                            .await?;
+                        self.write(&cdp, who, id, &text).await?;
                     }
                 }
                 if submit {
@@ -648,7 +667,7 @@ impl Engine {
                         &cdp,
                         id,
                         page::SCROLL,
-                        &json!({ "down": down, "pages": pages }),
+                        &json!({ "down": down, "pages": pages, "smooth": self.watched(id) }),
                     )
                     .await?;
                 let note = match (moved["moved"].as_bool(), moved["bottom"].as_bool()) {
@@ -1072,7 +1091,7 @@ impl Engine {
                 cdp,
                 id,
                 page::TARGET,
-                &json!({ "ref": target, "select": select }),
+                &json!({ "ref": target, "select": select, "smooth": self.watched(id) }),
             )
             .await?;
         if found["found"].as_bool() != Some(true) {
@@ -1097,29 +1116,90 @@ impl Engine {
         })
     }
 
-    /// Moves the pointer the live view shows. Whoever watches sees it arrive
-    /// before the click; when nobody does, nothing waits.
-    async fn point(&self, id: u32, found: &Found) {
-        self.update(id, |tab| tab.pointer = Some((found.x, found.y)));
+    /// Whether someone watches tab `id` now. What is only done to be seen is
+    /// not done otherwise: the agent does not wait for it.
+    fn watched(&self, id: u32) -> bool {
+        self.state().watchers.contains_key(&id)
+    }
+
+    /// Takes the pointer to `target`, seen at `found`, and says where it is.
+    /// Whoever watches sees the pointer arrive before anything is pressed.
+    async fn reach(&self, cdp: &Cdp, id: u32, target: &str, found: Found) -> Result<Found, String> {
+        if !self.watched(id) {
+            self.move_pointer(id, &found, false, Duration::ZERO);
+            return Ok(found);
+        }
+        self.glide(id, &found).await;
+        // The page may have moved meanwhile: the pointer goes after it.
+        let found = self.find(cdp, id, target, false).await?;
+        self.glide(id, &found).await;
+        Ok(found)
+    }
+
+    /// Takes the pointer to `to`, at the pace of a hand, and waits for it.
+    async fn glide(&self, id: u32, to: &Found) {
+        let Some((x, y)) = self.with_tab(id, |tab| tab.pointer) else {
+            return;
+        };
+        let far = (to.x - x).hypot(to.y - y);
+        if far >= 1.0 {
+            let time = glide_time(far);
+            self.move_pointer(id, to, false, time);
+            sleep(time).await;
+        }
+    }
+
+    /// Moves the pointer the live view shows.
+    fn move_pointer(&self, id: u32, to: &Found, click: bool, time: Duration) {
+        self.update(id, |tab| tab.pointer = (to.x, to.y));
         let _ = self.pointers.send(Pointer {
             tab: id,
-            x: found.x,
-            y: found.y,
-            click: true,
+            x: to.x,
+            y: to.y,
+            click,
+            time,
         });
-        let watched = self.state().watchers.contains_key(&id);
-        if watched {
-            sleep(GLIDE).await;
+    }
+
+    /// Puts `text` where the keyboard is: at once, or little by little for
+    /// whoever watches, who can stop the agent halfway.
+    async fn write(&self, cdp: &Cdp, who: &Who, id: u32, text: &str) -> Result<(), String> {
+        let letters: Vec<char> = text.chars().collect();
+        // A line end of two characters must not become two.
+        let size = if self.watched(id) && !text.contains('\r') {
+            letters.len().div_ceil(TYPED_IN).max(1)
+        } else {
+            letters.len().max(1)
+        };
+        if letters.len() <= size {
+            self.call(cdp, id, "Input.insertText", json!({ "text": text }))
+                .await?;
+            return Ok(());
         }
+        for piece in letters.chunks(size) {
+            self.allowed(who)?;
+            let piece: String = piece.iter().collect();
+            self.call(cdp, id, "Input.insertText", json!({ "text": piece }))
+                .await?;
+            sleep(TYPE_EVERY).await;
+        }
+        Ok(())
     }
 
     /// A left click, as a person's.
     async fn click(&self, cdp: &Cdp, id: u32, at: &Found) -> Result<(), String> {
+        let watched = self.watched(id);
         for (kind, button, buttons, count) in [
             ("mouseMoved", "none", 0, 0),
             ("mousePressed", "left", 1, 1),
             ("mouseReleased", "left", 0, 1),
         ] {
+            if watched && kind != "mouseMoved" {
+                sleep(PRESS).await;
+            }
+            if kind == "mousePressed" {
+                self.move_pointer(id, at, true, Duration::ZERO);
+            }
             self.call(
                 cdp,
                 id,
@@ -1384,7 +1464,7 @@ impl Engine {
                     "doing": tab.doing,
                     "busy": tab.busy,
                     "stopped": state.stopped.contains(&tab.who.conversation),
-                    "pointer": tab.pointer.map(|(x, y)| json!({ "x": x, "y": y })),
+                    "pointer": { "x": tab.pointer.0, "y": tab.pointer.1 },
                 })
             })
             .collect();
@@ -1440,7 +1520,7 @@ impl Engine {
                 &cdp,
                 id,
                 "Page.startScreencast",
-                json!({ "format": "jpeg", "quality": 60, "maxWidth": WIDTH, "maxHeight": HEIGHT, "everyNthFrame": 1, "maxFramesInFlight": 1, "sendLastFrame": true }),
+                json!({ "format": "jpeg", "quality": 60, "maxWidth": WIDTH, "maxHeight": HEIGHT, "everyNthFrame": 1, "maxFramesInFlight": FRAMES_AT_ONCE, "sendLastFrame": true }),
             )
             .await;
         // A page where nothing moves may send no frame until something does.
@@ -1524,12 +1604,27 @@ impl Engine {
     /// than needed.
     fn show(&self, cdp: &Arc<Cdp>, id: u32, session: &str, params: &Value) {
         let ack = json!({ "sessionId": params["sessionId"] });
-        let watchers: Vec<Frames> = self
-            .state()
-            .watchers
-            .get(&id)
-            .map(|watchers| watchers.iter().map(|(_, frames)| frames.clone()).collect())
-            .unwrap_or_default();
+        let (watchers, ask_at) = {
+            let mut state = self.state();
+            let watchers: Vec<Frames> = state
+                .watchers
+                .get(&id)
+                .map(|watchers| watchers.iter().map(|(_, frames)| frames.clone()).collect())
+                .unwrap_or_default();
+            let now = Instant::now();
+            let ask_at = state
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.id == id)
+                .map_or(now, |tab| {
+                    let at_work = tab.busy || tab.used.elapsed() < STILL_AT_WORK;
+                    let every = if at_work { FRAME_AT_WORK } else { FRAME_ALONE };
+                    let ask_at = tab.next_frame.max(now);
+                    tab.next_frame = ask_at + every;
+                    ask_at
+                });
+            (watchers, ask_at)
+        };
         if watchers.is_empty() {
             cdp.tell(Some(session), "Page.stopScreencast", json!({}));
             return;
@@ -1556,7 +1651,7 @@ impl Engine {
         }
         let (cdp, session) = (cdp.clone(), session.to_owned());
         tokio::spawn(async move {
-            sleep(FRAME_EVERY).await;
+            sleep_until(ask_at.into()).await;
             cdp.tell(Some(&session), "Page.screencastFrameAck", ack);
         });
     }
@@ -1622,7 +1717,8 @@ impl State {
             used: Instant::now(),
             resting: false,
             left: false,
-            pointer: None,
+            pointer: (f64::from(WIDTH) / 2.0, f64::from(HEIGHT) / 2.0),
+            next_frame: Instant::now(),
             world: None,
             notes: Vec::new(),
         });

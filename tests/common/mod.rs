@@ -211,6 +211,16 @@ const MOVES: &str = r#"<title>Moves</title><button onclick="document.title = 'pr
 <div id="b" style="width:80px;height:80px;background:red"></div>
 <script>let x = 0; setInterval(() => { x = (x + 7) % 600; b.style.marginLeft = x + 'px' }, 16)</script>"#;
 
+/// Its title counts how many times it scrolled, was typed in and pressed,
+/// and says where: the pointer must have been there.
+const TALL: &str = r#"<title>Tall</title><p>Top</p><div style="height:3000px"></div>
+<label>Far <input id="far"></label> <button id="press">Press</button><div style="height:3000px"></div>
+<script>let scrolls = 0, inputs = 0, at = '';
+const tell = () => document.title = `Tall scrolls=${scrolls} inputs=${inputs} value=${far.value} at=${at}.`;
+addEventListener('scroll', () => { scrolls++; tell(); });
+far.oninput = () => { inputs++; tell(); };
+press.onclick = (event) => { at = `${event.clientX},${event.clientY}`; tell(); };</script>"#;
+
 /// A web site on this machine. Gives back its address.
 pub fn site() -> &'static str {
     static SITE: OnceLock<String> = OnceLock::new();
@@ -259,6 +269,7 @@ fn respond(request: &str) -> Vec<u8> {
         "/shadow" => SHADOW.to_owned(),
         "/moves" => MOVES.to_owned(),
         "/rests" => RESTS.to_owned(),
+        "/tall" => TALL.to_owned(),
         "/sign-in" => {
             more = "Set-Cookie: session=duck; Max-Age=86400\r\n".to_owned();
             "<title>In</title>Signed in".to_owned()
