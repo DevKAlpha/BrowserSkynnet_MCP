@@ -2,6 +2,8 @@
 name = "browser-skynnet"
 version = "0.1.0"
 edition = "2021"
+authors = ["DevKAlpha"]
+repository = "https://github.com/DevKAlpha/BrowserSkynnet_MCP"
 description = "A web browser AI agents drive in the background, as an MCP server."
 publish = false
 

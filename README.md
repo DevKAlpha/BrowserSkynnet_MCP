@@ -144,3 +144,7 @@ cargo test
 ```
 
 Las pruebas usan un navegador real y páginas locales. No salen a internet ni tocan tu perfil.
+
+## Autoría
+
+Creado por [DevKAlpha](https://github.com/DevKAlpha).
