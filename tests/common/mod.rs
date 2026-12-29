@@ -200,6 +200,17 @@ const LATE: &str = r#"<title>Late</title><button onclick="setTimeout(() => { doc
 const COVER: &str = r#"<title>Cover</title><button onclick="document.title = 'clicked'">Under</button>
 <div id="banner" style="position:fixed;inset:0;background:#fff" aria-label="Cookie banner"><button onclick="this.parentNode.remove()">Accept</button></div>"#;
 
+const FIELDS: &str = r#"<title>Fields</title><a href="/result?left">Leave</a>
+<button onclick="document.title = 'pressed'">Press</button>
+<label><input type="checkbox"> Tick</label>
+<input aria-label="Fixed" value="stays" readonly>
+<button role="combobox" onclick="document.title = 'opened'">Choose</button>
+<div contenteditable="true" aria-label="Note">old note</div>
+<textarea aria-label="Long">old text</textarea>
+<my-field></my-field><script>
+document.querySelector('my-field').attachShadow({ mode: 'open' }).innerHTML = '<input aria-label="Deep" value="old">';
+</script>"#;
+
 const SHADOW: &str = r#"<title>Shadow</title><my-box></my-box><script>
 customElements.define('my-box', class extends HTMLElement { connectedCallback() {
   this.attachShadow({ mode: 'open' }).innerHTML = '<button>Inside</button>';
@@ -266,6 +277,7 @@ fn respond(request: &str) -> Vec<u8> {
         "/nasty" => NASTY.to_owned(),
         "/late" => LATE.to_owned(),
         "/cover" => COVER.to_owned(),
+        "/fields" => FIELDS.to_owned(),
         "/shadow" => SHADOW.to_owned(),
         "/moves" => MOVES.to_owned(),
         "/rests" => RESTS.to_owned(),

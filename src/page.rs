@@ -185,6 +185,12 @@ pub const TARGET: &str = concat!(
     await bring();
     [points, point] = look();
   }
+  const presses = ['checkbox', 'radio', 'button', 'submit', 'reset', 'image'];
+  // Where a text goes in, or may: a list that is searched by typing.
+  const writes = (at) => at.isContentEditable || at.tagName === 'TEXTAREA' ||
+    (at.tagName === 'INPUT' && !presses.includes(at.type)) ||
+    ['textbox', 'searchbox', 'combobox'].includes(at.getAttribute('role'));
+  let ready = false;
   if (arg.select) {
     el.focus();
     if (typeof el.select === 'function') el.select();
@@ -195,6 +201,12 @@ pub const TARGET: &str = concat!(
       selection.removeAllRanges();
       selection.addRange(range);
     }
+    // Whether what is typed now goes somewhere. What a frame or a closed part
+    // of the page has inside cannot be seen from here.
+    let at = document.activeElement;
+    while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+    ready = Boolean(at) && (at.isContentEditable || at.tagName === 'IFRAME' || at.tagName.includes('-') ||
+      (['INPUT', 'TEXTAREA'].includes(at.tagName) && writes(at) && !at.readOnly && !at.disabled));
   }
   const over = point ? null : top(points[0]);
   const tag = el.tagName;
@@ -202,13 +214,15 @@ pub const TARGET: &str = concat!(
   const kind = tag === 'SELECT' ? 'select'
     : type === 'file' ? 'file'
     : ['date', 'time', 'month', 'week', 'datetime-local', 'color', 'range'].includes(type) ? 'value'
-    : 'other';
+    : writes(el) ? 'field'
+    : 'press';
   const at = point || points[0];
   return JSON.stringify({
     found: true,
     x: at.x,
     y: at.y,
     kind,
+    ready,
     disabled: Boolean(el.disabled),
     covered: over ? clean(over.getAttribute('aria-label') || over.id || over.innerText || over.tagName.toLowerCase()) || over.tagName.toLowerCase() : null,
     name: clean(el.getAttribute('aria-label') || (el.labels && el.labels[0]?.firstChild?.textContent) || (tag === 'SELECT' ? '' : el.innerText) || el.getAttribute('placeholder') || (type === 'password' ? '' : el.value) || ''),

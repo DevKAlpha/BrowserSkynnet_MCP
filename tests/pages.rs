@@ -146,6 +146,48 @@ fn a_page_is_read_once_its_content_is_there() {
 }
 
 #[test]
+fn text_only_goes_into_fields() {
+    let mut agent = agent("claude-code");
+    let mut page = agent.does("open", at("/fields"));
+    let mut refused = |page: &str, name: &str| {
+        agent
+            .try_use(
+                "type",
+                json!({ "ref": reference(page, name), "text": "duck", "submit": true }),
+            )
+            .unwrap_err()
+    };
+    // Nothing is pressed when it cannot be a field.
+    for name in ["\"Leave\"", "\"Press\"", "\"Tick\""] {
+        let wrong = refused(&page, name);
+        assert!(wrong.contains("is not a field"), "{wrong}");
+    }
+    // These look like one, and take nothing.
+    for name in ["\"Fixed\"", "\"Choose\""] {
+        let wrong = refused(&page, name);
+        assert!(wrong.contains("nothing was typed"), "{wrong}");
+    }
+    page = agent.does("snapshot", json!({}));
+    assert!(page.contains("Page: opened"), "{page}");
+    assert!(page.contains("/fields"), "{page}");
+    assert!(page.contains("\"Tick\" (not checked)"), "{page}");
+    assert!(page.contains("value=\"stays\""), "{page}");
+
+    for (name, text) in [
+        ("\"Note\"", "new note"),
+        ("\"Long\"", "new text"),
+        ("\"Deep\"", "new depth"),
+    ] {
+        page = agent.does(
+            "type",
+            json!({ "ref": reference(&page, name), "text": text }),
+        );
+        assert!(page.contains(text), "{page}");
+    }
+    assert!(!page.contains("old"), "{page}");
+}
+
+#[test]
 fn what_is_covered_is_not_clicked() {
     let mut agent = agent("copilot");
     let page = agent.does("open", at("/cover"));

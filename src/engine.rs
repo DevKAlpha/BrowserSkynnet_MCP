@@ -192,7 +192,10 @@ pub struct Engine {
 struct Found {
     x: f64,
     y: f64,
+    /// `select`, `file`, `value`, `field`, or `press` when nothing is typed there.
     kind: String,
+    /// It has the keyboard, and takes what is typed.
+    ready: bool,
     name: String,
 }
 
@@ -625,6 +628,13 @@ impl Engine {
             } => {
                 let (cdp, id) = self.mine(who).await?;
                 let found = self.find(&cdp, id, &target, false).await?;
+                // Before it is pressed: a link would take the agent elsewhere.
+                if found.kind == "press" {
+                    return Err(format!(
+                        "{target} (\"{}\") is not a field: nothing was typed or clicked. The refs change each time the page is read: use the ones of the latest snapshot, or skynnet_click to press it.",
+                        found.name
+                    ));
+                }
                 self.doing(id, json!({ "what": "type", "on": found.name }));
                 let found = self.reach(&cdp, id, &target, found).await?;
                 self.allowed(who)?;
@@ -638,7 +648,11 @@ impl Engine {
                     _ => {
                         self.click(&cdp, id, &found).await?;
                         // Selected, so the text replaces what the field held.
-                        self.find(&cdp, id, &target, true).await?;
+                        if !self.find(&cdp, id, &target, true).await?.ready {
+                            return Err(format!(
+                                "{target} was clicked, but it takes no text: nothing was typed. Look at what the click did with skynnet_snapshot."
+                            ));
+                        }
                         self.write(&cdp, who, id, &text).await?;
                     }
                 }
@@ -1103,7 +1117,10 @@ impl Engine {
             return Err(format!("{target} is disabled now."));
         }
         let kind = found["kind"].as_str().unwrap_or_default().to_owned();
-        if let Some(over) = found["covered"].as_str().filter(|_| kind == "other") {
+        if let Some(over) = found["covered"]
+            .as_str()
+            .filter(|_| kind == "field" || kind == "press")
+        {
             return Err(format!(
                 "{target} cannot be reached: something on the page is on top of it (\"{over}\"). Close that first, or look with skynnet_screenshot."
             ));
@@ -1112,6 +1129,7 @@ impl Engine {
             x: found["x"].as_f64().unwrap_or_default(),
             y: found["y"].as_f64().unwrap_or_default(),
             kind,
+            ready: found["ready"].as_bool() == Some(true),
             name: found["name"].as_str().unwrap_or_default().to_owned(),
         })
     }
