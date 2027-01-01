@@ -37,9 +37,15 @@ impl Drop for Daemon {
 
 /// Runs the program as the user would, and gives back what it says.
 pub fn order(home: &Path, args: &[&str]) -> String {
-    let out = Command::new(EXE)
+    order_from(Path::new(EXE), home, args)
+}
+
+/// The same, with the program `exe`.
+pub fn order_from(exe: &Path, home: &Path, args: &[&str]) -> String {
+    let out = Command::new(exe)
         .args(args)
         .env("SKYNNET_HOME", home)
+        .env("SKYNNET_UPDATES", "off")
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
@@ -59,7 +65,12 @@ impl Agent {
     }
 
     pub fn start_with(home: &Path, name: &str, idle: u64) -> Self {
-        let mut child = Command::new(EXE)
+        Self::start_from(Path::new(EXE), home, name, idle)
+    }
+
+    /// An agent whose server is the program `exe`.
+    pub fn start_from(exe: &Path, home: &Path, name: &str, idle: u64) -> Self {
+        let mut child = Command::new(exe)
             .arg("mcp")
             .env("SKYNNET_HOME", home)
             .env("SKYNNET_IDLE_SECONDS", idle.to_string())
@@ -412,7 +423,12 @@ pub fn on_screen() -> (HashSet<u32>, u32) {
 
 /// The process of the daemon of `home`, and of its browser.
 pub fn processes(home: &Path) -> (Option<u32>, Option<u32>) {
-    let status = order(home, &["status"]);
+    processes_from(Path::new(EXE), home)
+}
+
+/// The same, for a daemon of the program `exe`.
+pub fn processes_from(exe: &Path, home: &Path) -> (Option<u32>, Option<u32>) {
+    let status = order_from(exe, home, &["status"]);
     let number = |line: &str| {
         line.chars()
             .filter(char::is_ascii_digit)
@@ -425,4 +441,20 @@ pub fn processes(home: &Path) -> (Option<u32>, Option<u32>) {
         find("Proceso:").and_then(number),
         find("Navegador:").and_then(number),
     )
+}
+
+/// Asks the daemon to end when it can, as an update does.
+pub fn retire(home: &Path) -> Value {
+    use browser_skynnet::link::{read_line, send, user_sid, Link};
+    use browser_skynnet::place::Place;
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let pipe = Place::at(home.to_owned(), Duration::ZERO).pipe(&user_sid().unwrap());
+        let mut link = Link::new(ClientOptions::new().open(pipe).unwrap());
+        send(&mut link.writer, &json!({ "link": "retire" })).await;
+        read_line(&mut link.reader).await.unwrap();
+        serde_json::from_str(&read_line(&mut link.reader).await.unwrap()).unwrap()
+    })
 }

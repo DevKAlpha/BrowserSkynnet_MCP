@@ -4,11 +4,21 @@ Un navegador en segundo plano para agentes de IA. El agente abre páginas, las l
 
 Es un servidor [MCP](https://modelcontextprotocol.io) escrito en Rust. Funciona con Claude Code, Codex, Gemini CLI, OpenCode, GitHub Copilot CLI y cualquier otro cliente MCP por stdio.
 
-> Versión 0.1, prototipo. Solo Windows. Necesita Google Chrome o Microsoft Edge instalado.
+> Prototipo. Solo Windows. Necesita Google Chrome o Microsoft Edge instalado.
 
 ## Instalar
 
-Con [Rust](https://rustup.rs) instalado, en PowerShell:
+En PowerShell:
+
+```powershell
+$bin = "$env:LOCALAPPDATA\BrowserSkynnet\bin"
+New-Item -ItemType Directory -Force $bin | Out-Null
+Invoke-WebRequest https://github.com/DevKAlpha/BrowserSkynnet_MCP/releases/latest/download/browser-skynnet.exe -OutFile "$bin\browser-skynnet.exe" -UseBasicParsing
+```
+
+El programa queda en `%LOCALAPPDATA%\BrowserSkynnet\bin\browser-skynnet.exe`. Terminal_Duck lo busca ahí. Cada release trae su `SHA256SUMS`.
+
+Para compilarlo tú, con [Rust](https://rustup.rs):
 
 ```powershell
 git clone https://github.com/DevKAlpha/BrowserSkynnet_MCP.git
@@ -16,7 +26,16 @@ cd BrowserSkynnet_MCP
 cargo install --path . --locked --root "$env:LOCALAPPDATA\BrowserSkynnet"
 ```
 
-El programa queda en `%LOCALAPPDATA%\BrowserSkynnet\bin\browser-skynnet.exe`. Terminal_Duck lo busca ahí.
+## Actualizar
+
+```powershell
+& "$env:LOCALAPPDATA\BrowserSkynnet\bin\browser-skynnet.exe" update
+```
+
+- Busca el último release, lo descarga y comprueba su firma. Un programa sin la firma de BrowserSkynnet se descarta, y también uno viejo que se anuncie como nuevo.
+- Los agentes abiertos siguen trabajando. Si alguno tiene páginas abiertas, las termina con la versión anterior.
+- `status` dice si hay una versión nueva. Terminal_Duck avisa con un icono, y la instala si se lo pides.
+- Nada se busca ni se instala por su cuenta: solo con esas órdenes, o cuando Terminal_Duck pregunta. Desde la 0.3.1 o antes, instala la nueva a mano una vez, con `stop` primero.
 
 ## Conectarlo a un agente
 
@@ -135,6 +154,7 @@ Variables de entorno, todas opcionales:
 | `SKYNNET_BROWSER` | Ruta de otro navegador basado en Chromium |
 | `SKYNNET_HOME` | Otra carpeta para el perfil y el registro |
 | `SKYNNET_IDLE_SECONDS` | Segundos de espera antes de cerrarse (300) |
+| `SKYNNET_UPDATES` | Con `off`, `status` no busca versiones nuevas |
 
 ## Desarrollo
 
@@ -145,6 +165,19 @@ cargo test
 ```
 
 Las pruebas usan un navegador real y páginas locales. No salen a internet ni tocan tu perfil.
+
+### Publicar una versión
+
+1. Sube el número en `Cargo.toml` y escribe sus notas en `CHANGELOG.md`.
+2. Con ese commit en `main`, ejecuta `.\release.ps1 -Publish`. Pide la contraseña de la clave de firma.
+
+`release.ps1` explica dónde está la clave y cómo llevarla a otro PC. Otros programas pueden preguntar si hay una versión nueva con `browser-skynnet update --check`, que responde una línea de JSON:
+
+```json
+{"version":"0.4.0","new":{"version":"0.4.1","notes":"…"}}
+```
+
+Sin versión nueva, `new` es `null`.
 
 ## Autoría
 

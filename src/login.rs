@@ -7,8 +7,9 @@ use serde_json::Value;
 
 use crate::address;
 use crate::chrome;
-use crate::link::{self, Link};
+use crate::link::{self, Link, VERSION};
 use crate::place::Place;
+use crate::update;
 
 fn wait<T>(work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -55,16 +56,21 @@ pub fn login(address: Option<&str>) -> Result<(), String> {
     })
 }
 
-/// Says how the daemon is doing.
+/// Says how the daemon is doing, and if there is a new version.
 pub fn status() -> Result<(), String> {
     let place = Place::find()?;
-    wait(async {
+    let said = wait(async {
         let Some(mut link) = link::connect(&place, "status", "").await? else {
-            println!("BrowserSkynnet no está en marcha. Arranca solo cuando un agente lo usa.");
+            println!(
+                "BrowserSkynnet {VERSION} no está en marcha. Arranca solo cuando un agente lo usa."
+            );
             return Ok(());
         };
         let status = answer(&mut link).await.ok_or("no respondió")?;
-        println!("BrowserSkynnet {} en marcha", link::VERSION);
+        println!(
+            "BrowserSkynnet {} en marcha",
+            status["version"].as_str().unwrap_or(VERSION)
+        );
         println!("  Proceso:    {}", status["process"]);
         match status["browser"].as_object() {
             Some(browser) => println!(
@@ -81,7 +87,9 @@ pub fn status() -> Result<(), String> {
             status["home"].as_str().unwrap_or_default()
         );
         Ok(())
-    })
+    });
+    update::mention();
+    said
 }
 
 /// Ends the daemon and its browser.

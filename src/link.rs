@@ -7,8 +7,12 @@
 //!
 //! - `tools`: one JSON call per line, one JSON result per line.
 //! - `view`: see `view.rs`.
-//! - `status`, `stop`, `pause`: the daemon answers one line. `pause` keeps
-//!   the browser closed for as long as the link is open.
+//! - `status`, `stop`, `pause`, `retire`: the daemon answers one line.
+//!   `pause` keeps the browser closed for as long as the link is open.
+//!   `retire` ends the daemon once no agent has a page open.
+//!
+//! Two versions understand each other while their `PROTOCOL` is the same:
+//! after an update, the agents that were open go on with the new daemon.
 
 use std::ffi::c_void;
 use std::os::windows::io::AsRawHandle;
@@ -40,9 +44,13 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::place::Place;
+use crate::update;
 
-/// The version both sides of a link must share.
+/// The version of this program.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version of what goes through a link for `tools` or `pause`: both sides
+/// must share it. It grows when an older program could no longer follow.
+pub const PROTOCOL: u64 = 1;
 /// The longest line taken. Calls and their results are small, pictures aside.
 const MAX_LINE: u64 = 16 * 1024 * 1024;
 /// Every instance of the pipe is taken: the next one is a moment away.
@@ -209,7 +217,7 @@ pub async fn connect(
     };
     check_server(&pipe)?;
     let mut link = Link::new(pipe);
-    let hello = json!({ "link": what, "version": VERSION, "agent": agent });
+    let hello = json!({ "link": what, "version": VERSION, "protocol": PROTOCOL, "agent": agent });
     if !send(&mut link.writer, &hello).await {
         return Ok(None);
     }
@@ -217,20 +225,23 @@ pub async fn connect(
         // It was closing.
         return Ok(None);
     };
-    let version = serde_json::from_str::<Value>(&line)
-        .ok()
-        .and_then(|answer| answer.get("version")?.as_str().map(str::to_owned));
-    // Any version can be stopped, to let the new one start.
-    if version.as_deref() != Some(VERSION) && what != "stop" {
-        return Err(format!(
-            "another version of BrowserSkynnet is running ({}): run `browser-skynnet stop` and try again",
-            version.unwrap_or_else(|| "unknown".to_owned())
-        ));
+    let greeting: Value = serde_json::from_str(&line).unwrap_or_default();
+    // Any version can be asked how it is, or to end and let the new one start.
+    let any = matches!(what, "status" | "stop" | "retire");
+    if !any && greeting["protocol"] != PROTOCOL {
+        let theirs = greeting["version"].as_str().unwrap_or("unknown");
+        return Err(if update::numbers(theirs) > update::numbers(VERSION) {
+            format!("BrowserSkynnet was updated to {theirs} and this session still has {VERSION}: ask the user to start this agent again")
+        } else {
+            format!("another version of BrowserSkynnet is running ({theirs}): run `browser-skynnet stop` and try again")
+        });
     }
     Ok(Some(link))
 }
 
-/// The pipe is of this very program, not of another that took its name.
+/// The pipe is of this very program, not of another that took its name. A
+/// daemon that runs since before an update has another name by now, in the
+/// same folder.
 fn check_server(pipe: &NamedPipeClient) -> Result<(), String> {
     let mut id = 0;
     // SAFETY: the handle belongs to `pipe`, alive for the call.
@@ -239,7 +250,7 @@ fn check_server(pipe: &NamedPipeClient) -> Result<(), String> {
     let theirs = program_of(id).map_err(|error| error.message())?;
     let ours = std::env::current_exe().map_err(|error| error.to_string())?;
     let same = match (theirs.canonicalize(), ours.canonicalize()) {
-        (Ok(theirs), Ok(ours)) => theirs == ours,
+        (Ok(theirs), Ok(ours)) => theirs == ours || update::replaced(&theirs, &ours),
         _ => false,
     };
     if same {

@@ -3,15 +3,17 @@
 
 mod common;
 
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use browser_skynnet::link::{read_line, send, user_sid, Link, VERSION};
+use browser_skynnet::link::{read_line, send, user_sid, Link, PROTOCOL};
 use browser_skynnet::place::Place;
 use common::*;
 use serde_json::json;
-use tokio::net::windows::named_pipe::ClientOptions;
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+use tokio::runtime::Runtime;
 
 fn at(path: &str) -> serde_json::Value {
     json!({ "url": format!("{}{path}", site()) })
@@ -127,13 +129,45 @@ fn agents_wait_while_the_user_signs_in() {
     let mut agent = Agent::start(&home, "claude-code");
     agent.does("open", at("/form"));
 
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let paused = pause(&home);
+    // The profile is free: no browser has it.
+    assert_eq!(processes(&home).1, None);
+    let waits = agent.try_use("open", at("/form")).unwrap_err();
+    assert!(waits.contains("signing in"), "{waits}");
+    drop(paused);
+    assert!(soon(5, || order(&home, &["status"]).contains("Proceso")));
+    thread::sleep(Duration::from_millis(100));
+    agent.does("open", at("/form"));
+}
+
+#[test]
+fn an_update_waits_for_the_user_who_signs_in() {
+    let home = home("retired");
+    let _daemon = Daemon(home.clone());
+    let mut agent = Agent::start(&home, "claude-code");
+    agent.does("open", at("/form"));
+    let paused = pause(&home);
+    let daemon = processes(&home).0;
+    assert!(daemon.is_some());
+    assert_eq!(retire(&home), json!({ "tabs": 0 }));
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(processes(&home).0, daemon);
+
+    // Then it ends, and the next one serves the same agent.
+    drop(paused);
+    assert!(soon(10, || processes(&home).0 != daemon));
+    agent.does("open", at("/form"));
+}
+
+/// Keeps the browser closed until it is dropped, as `login` does.
+fn pause(home: &Path) -> (Link<NamedPipeClient>, Runtime) {
+    let runtime = Runtime::new().unwrap();
     let link = runtime.block_on(async {
-        let pipe = Place::at(home.clone(), Duration::ZERO).pipe(&user_sid().unwrap());
+        let pipe = Place::at(home.to_owned(), Duration::ZERO).pipe(&user_sid().unwrap());
         let mut link = Link::new(ClientOptions::new().open(pipe).unwrap());
         send(
             &mut link.writer,
-            &json!({ "link": "pause", "version": VERSION }),
+            &json!({ "link": "pause", "protocol": PROTOCOL }),
         )
         .await;
         read_line(&mut link.reader).await.unwrap();
@@ -143,13 +177,5 @@ fn agents_wait_while_the_user_signs_in() {
             .contains("paused"));
         link
     });
-    // The profile is free: no browser has it.
-    assert_eq!(processes(&home).1, None);
-    let waits = agent.try_use("open", at("/form")).unwrap_err();
-    assert!(waits.contains("signing in"), "{waits}");
-    drop(link);
-    drop(runtime);
-    assert!(soon(5, || order(&home, &["status"]).contains("Proceso")));
-    thread::sleep(Duration::from_millis(100));
-    agent.does("open", at("/form"));
+    (link, runtime)
 }

@@ -9,6 +9,7 @@ Uso: browser-skynnet <orden>
   login [dirección] Abre el perfil en una ventana para iniciar sesión.
   status            Dice si está en marcha, y con cuántas pestañas.
   stop              Cierra el navegador y el programa que lo maneja.
+  update            Instala la última versión. Con --check solo dice si la hay.
   --version         Dice la versión.
 
 Para conectarlo a un agente:
@@ -17,7 +18,7 @@ Para conectarlo a un agente:
 
 #[cfg(windows)]
 fn main() {
-    use browser_skynnet::{daemon, login, relay};
+    use browser_skynnet::{daemon, login, relay, update};
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.first().map(String::as_str) {
@@ -26,6 +27,8 @@ fn main() {
         Some("login") => login::login(args.get(1).map(String::as_str)),
         Some("status") => login::status(),
         Some("stop") => login::stop(),
+        Some("update") if args.get(1).is_some_and(|arg| arg == "--check") => update::check_only(),
+        Some("update") => update::update(),
         Some("--version" | "-V") => {
             println!("browser-skynnet {}", env!("CARGO_PKG_VERSION"));
             Ok(())

@@ -11,6 +11,8 @@
 //! mouse, the keyboard or the focus of the user. Whoever wants to watch, such
 //! as Terminal_Duck, asks for the live view (`view`): only then is there
 //! video.
+//!
+//! New versions come from the releases on GitHub (`update`, `web`).
 
 pub mod address;
 pub mod mcp;
@@ -33,7 +35,11 @@ pub mod place;
 #[cfg(windows)]
 pub mod relay;
 #[cfg(windows)]
+pub mod update;
+#[cfg(windows)]
 pub mod view;
+#[cfg(windows)]
+pub mod web;
 
 /// The name the browser has among an agent's MCP servers.
 pub const SERVER_NAME: &str = "browser-skynnet";
